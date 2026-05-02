@@ -3,4 +3,5 @@ __pycache__/
 *.pyc
 data/commanders_cache.json
 data/scryfall_names.json
+data/scryfall_prices.json
 .streamlit/secrets.toml

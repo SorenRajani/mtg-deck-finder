@@ -3,6 +3,7 @@ import streamlit as st
 
 from utils.collection import parse_csv
 from utils.edhrec import load_cache
+from utils.scryfall import get_price_lookup
 from utils.similarity import rank_commanders
 
 # ── Page config ──────────────────────────────────────────────────────────────
@@ -64,12 +65,12 @@ total_cards  = sum(collection.values())
 unique_cards = len(collection)
 st.success(f"Collection loaded: **{total_cards:,}** cards total, **{unique_cards:,}** unique.")
 
-# ── Filters ───────────────────────────────────────────────────────────────────
+# ── Filters & sort ────────────────────────────────────────────────────────────
 
 st.divider()
 st.subheader("2. Filters")
 
-col_a, col_b = st.columns(2)
+col_a, col_b, col_c = st.columns(3)
 
 with col_a:
     color_filter = st.multiselect(
@@ -82,13 +83,32 @@ with col_a:
 with col_b:
     top_n = st.slider("Results to display", min_value=5, max_value=100, value=20, step=5)
 
+with col_c:
+    sort_mode = st.radio(
+        "Rank by",
+        options=["% of cards owned", "% of cost owned"],
+        help=(
+            "Cards: fraction of distinct deck cards you own.\n"
+            "Cost: fraction of the deck's total USD value you own."
+        ),
+    )
+
+sort_by = "cost_score" if sort_mode == "% of cost owned" else "card_score"
+
+# ── Load prices (only needed for cost ranking) ────────────────────────────────
+
+prices = None
+if sort_by == "cost_score":
+    with st.spinner("Loading Scryfall price data…"):
+        prices = get_price_lookup()
+
 # ── Analysis ──────────────────────────────────────────────────────────────────
 
 st.divider()
 st.subheader("3. Results")
 
 with st.spinner("Scoring all commanders…"):
-    results = rank_commanders(collection, cache)
+    results = rank_commanders(collection, cache, prices=prices, sort_by=sort_by)
 
     if color_filter:
         required = set(color_filter)
@@ -104,32 +124,35 @@ shown = results[:top_n]
 rows = []
 for r in shown:
     colors = "".join(r["color_id"]) if r["color_id"] else "C"
-    rows.append({
-        "Commander":      r["name"],
-        "Colors":         colors,
-        "% Owned":        round(r["score"] * 100, 1),
-        "Owned / Total":  f"{r['owned']} / {r['total']}",
-        "Missing":        r["total"] - r["owned"],
-        "EDHREC Decks":   f"{r['num_decks']:,}",
-    })
+    row = {
+        "Commander":     r["name"],
+        "Colors":        colors,
+        "% Cards Owned": round(r["card_score"] * 100, 1),
+        "Cards":         f"{r['owned']} / {r['total']}",
+        "Missing":       r["total"] - r["owned"],
+        "EDHREC Decks":  f"{r['num_decks']:,}",
+    }
+    if prices is not None:
+        row["% Cost Owned"] = round(r.get("cost_score", 0) * 100, 1)
+        row["You Own ($)"]  = f"${r.get('owned_cost', 0):.2f}"
+        row["Deck Cost ($)"] = f"${r.get('total_cost', 0):.2f}"
+    rows.append(row)
 
 df = pd.DataFrame(rows)
 
-st.dataframe(
-    df,
-    use_container_width=True,
-    hide_index=True,
-    column_config={
-        "% Owned": st.column_config.ProgressColumn(
-            "% Owned",
-            min_value=0,
-            max_value=100,
-            format="%.1f%%",
-        ),
-    },
-)
+# Build column config — progress bar for whichever metric is active
+col_config = {
+    "% Cards Owned": st.column_config.ProgressColumn(
+        "% Cards Owned", min_value=0, max_value=100, format="%.1f%%"
+    ),
+}
+if prices is not None:
+    col_config["% Cost Owned"] = st.column_config.ProgressColumn(
+        "% Cost Owned", min_value=0, max_value=100, format="%.1f%%"
+    )
 
-# Download results
+st.dataframe(df, use_container_width=True, hide_index=True, column_config=col_config)
+
 st.download_button(
     label="Download results as CSV",
     data=df.to_csv(index=False),
@@ -144,13 +167,24 @@ st.subheader("Missing Cards by Commander")
 st.caption("Expand any commander to see exactly which cards you need to complete their average deck.")
 
 for r in shown[:10]:
-    pct   = r["score"] * 100
-    label = f"**{r['name']}** — {pct:.1f}% owned ({r['total'] - r['owned']} missing)"
+    card_pct = r["card_score"] * 100
+    label = f"**{r['name']}** — {card_pct:.1f}% cards owned ({r['total'] - r['owned']} missing)"
+    if prices is not None:
+        cost_pct = r.get("cost_score", 0) * 100
+        label += f" · {cost_pct:.1f}% cost owned"
 
     with st.expander(label):
         missing = r["missing"]
         if not missing:
             st.success("You own every card in this deck!")
+        elif prices is not None:
+            # Sort missing cards by price descending so the most expensive gaps are first
+            missing_with_price = [(c, prices.get(c, 0.0)) for c in missing]
+            missing_with_price.sort(key=lambda x: x[1], reverse=True)
+            cols = st.columns(3)
+            for i, (card, price) in enumerate(missing_with_price):
+                price_str = f"  ${price:.2f}" if price else ""
+                cols[i % 3].write(f"• {card}{price_str}")
         else:
             cols = st.columns(3)
             for i, card in enumerate(missing):
