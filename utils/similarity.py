@@ -41,10 +41,11 @@ def score_deck(
     owned = len(owned_set)
 
     result = {
-        "card_score": owned / total if total > 0 else 0.0,
-        "owned":      owned,
-        "total":      total,
-        "missing":    missing,
+        "card_score":   owned / total if total > 0 else 0.0,
+        "owned":        owned,
+        "total":        total,
+        "missing":      missing,
+        "owned_cards":  sorted(owned_set),
     }
 
     if prices is not None:
