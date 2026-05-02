@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+*.pyc
+data/commanders_cache.json
+data/scryfall_names.json
+.streamlit/secrets.toml
